@@ -37,6 +37,7 @@ import numpy as np
 MIRROR_TOL = 0.03       # of the rig's extent
 MIDLINE_TOL = 0.02
 FLOOR_TOL = 0.1
+STACK_TOL = 0.005      # of the rig's extent
 FINGERS = ['Thumb Finger', 'Index Finger', 'Middle Finger', 'Ring Finger', 'Pinky Finger']
 
 
@@ -76,9 +77,47 @@ def _mirror(P, axis, center, ext):
     return mirror, int((ok & off).sum())
 
 
+def _collapse_stacked(parents, P):
+    """Joints standing on one point (zero-length bones, sibling joints sharing a
+    pivot) become one joint: (parents, P, rep) of the reduced skeleton, rep
+    mapping each joint to its kept joint's index, or None when nothing stacks."""
+    J = len(parents)
+    tol = STACK_TOL * (float(np.ptp(P, axis=0).max()) or 1.0)
+    rep = list(range(J))
+    for j in range(1, J):
+        near = np.flatnonzero(np.linalg.norm(P[:j] - P[j], axis=1) <= tol)
+        if len(near):
+            rep[j] = rep[int(near[0])]
+    keep = [j for j in range(J) if rep[j] == j]
+    if len(keep) == J:
+        return None
+    new = {j: i for i, j in enumerate(keep)}
+    up = [-1] * len(keep)
+    for m in range(J):
+        p = parents[m]
+        if p >= 0 and rep[p] != rep[m] and up[new[rep[m]]] < 0:
+            up[new[rep[m]]] = new[rep[p]]
+    for i in range(len(keep)):
+        a, steps = i, 0
+        while a >= 0 and steps <= len(keep):
+            a, steps = up[a], steps + 1
+        if a >= 0:
+            return None
+    return up, P[keep], [new[r] for r in rep]
+
+
 def parse_labels(parents, rest):
     parents = [int(p) for p in parents]
     P = np.asarray(rest, dtype=float)
+    reduced = _collapse_stacked(parents, P)
+    if reduced is None:
+        return _parse_labels(parents, P)
+    up, Q, rep = reduced
+    labels = _parse_labels(up, Q)
+    return [labels[r] for r in rep]
+
+
+def _parse_labels(parents, P):
     J = len(parents)
     out = [''] * J
     if J < 3:
